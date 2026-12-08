@@ -1,5 +1,19 @@
 # @effect-temporal/testing
 
+## 0.4.0
+
+### Minor Changes
+
+- [#89](https://github.com/joepjoosten/effect-temporal/pull/89) [`a5df9d3`](https://github.com/joepjoosten/effect-temporal/commit/a5df9d387c202805ef103da5ca5115c89861d862) Thanks [@joepjoosten](https://github.com/joepjoosten)! - Upgrade effect to 4.2.1.
+
+  Applications must upgrade to `effect@4.2.1`.
+
+### Patch Changes
+
+- Updated dependencies [[`a5df9d3`](https://github.com/joepjoosten/effect-temporal/commit/a5df9d387c202805ef103da5ca5115c89861d862)]:
+  - @effect-temporal/client@0.5.0
+  - @effect-temporal/workflow@0.5.0
+
 ## 0.3.1
 
 ### Patch Changes
