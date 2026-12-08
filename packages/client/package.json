@@ -27,7 +27,7 @@
     "@temporalio/client": "^1.25.0",
     "@temporalio/common": "^1.25.0",
     "@temporalio/proto": "^1.25.0",
-    "effect": "4.1.3",
+    "effect": "4.2.1",
     "nexus-rpc": "^0.0.3"
   },
   "effect": {

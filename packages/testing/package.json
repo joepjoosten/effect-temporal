@@ -28,7 +28,7 @@
     "@effect-temporal/workflow": "workspace:*",
     "@temporalio/client": "^1.25.0",
     "@temporalio/testing": "^1.25.0",
-    "effect": "4.1.3"
+    "effect": "4.2.1"
   },
   "effect": {
     "generateExports": {
