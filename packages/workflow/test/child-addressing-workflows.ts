@@ -43,3 +43,14 @@ export const PrefixedAddressingParent = Runtime.makeWorkflow({
   execute,
   workflowIdPrefix: "custom"
 })
+
+export const detached = makeParent("DetachedParent")
+export const DetachedParent = Runtime.makeWorkflow({
+  workflow: detached,
+  execute: ({ id }: { id: string; discard: boolean }) =>
+    Effect.gen(function*() {
+      const start = child.execute({ id }, { discard: true, detached: true })
+      yield* Effect.all([start, start], { concurrency: "unbounded" })
+      return "started"
+    })
+})

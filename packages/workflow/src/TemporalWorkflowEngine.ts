@@ -9,7 +9,6 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
-import * as Ref from "effect/Ref"
 import type { DurableClock } from "effect/workflow/DurableClock"
 import type * as DurableDeferred from "effect/workflow/DurableDeferred"
 import * as Workflow from "effect/workflow/Workflow"
@@ -107,16 +106,15 @@ export const make = (
 > =>
   Effect.gen(function*() {
     const client = yield* TemporalClient.TemporalWorkflowClient
-    const registry = yield* Ref.make(new Map<string, Workflow.Any>())
 
     const engine = WorkflowEngine.makeUnsafe({
-      register: (workflow: Workflow.Any) =>
-        Ref.update(registry, (current) => new Map(current).set(workflow._tag, workflow)),
+      register: () => Effect.void,
       execute: (workflow: Workflow.Any, options: any) =>
         Effect.gen(function*() {
           const workflowId = workflowIdFor(workflow._tag, options.executionId, config.workflowIdPrefix)
           const start = client.start(workflow._tag, {
             workflowId,
+            ...workflowResultOptions(config),
             taskQueue: config.taskQueue,
             args: [wireCodecsFor(workflow).encodePayload(options.payload)],
             // Execution ids are idempotency keys: re-executing after

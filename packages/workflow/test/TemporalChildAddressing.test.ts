@@ -9,7 +9,7 @@ import { createHash } from "node:crypto"
 import { fileURLToPath } from "node:url"
 import * as Interactions from "../src/TemporalWorkflowInteractions.js"
 import * as Protocol from "../src/TemporalWorkflowProtocol.js"
-import { approval, child, parent, parentDone, prefixedParent, status } from "./child-addressing-workflows.js"
+import { approval, child, detached, parent, parentDone, prefixedParent, status } from "./child-addressing-workflows.js"
 
 describe("child workflow addressing", { concurrent: false }, () => {
   it("replays legacy histories without changing their recorded child IDs", async () => {
@@ -56,6 +56,42 @@ describe("child workflow addressing", { concurrent: false }, () => {
       DeterminismViolationError
     )
   }, 120_000)
+  it("replays repeated starts and duplicate completion wakes from before the patches", async () => {
+    const history = await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const harness = yield* makeWorkflowTestHarness({
+        workflowsPath: fileURLToPath(new URL("./legacy-durability-workflows.ts", import.meta.url))
+      })
+      const payload = { id: "legacy-discard", discard: true }
+      expect(yield* harness.provide(parent.execute(payload))).toBe("duplicate")
+      const id = yield* parent.executionId(payload)
+      return yield* harness.client.getHandle(Protocol.workflowIdFor(parent._tag, id)).fetchHistory
+    })))
+    expect(history.events?.filter((event) => event.startChildWorkflowExecutionInitiatedEventAttributes))
+      .toHaveLength(3)
+    await expect(replay("./deferred-completion-workflows.ts", history)).resolves.toBeUndefined()
+  }, 120_000)
+  it("shares concurrent detached starts and leaves the child running after parent close", async () => {
+    const history = await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const harness = yield* makeWorkflowTestHarness({
+        // The time-skipping server terminates children even with ABANDON.
+        mode: "local",
+        workflowsPath: fileURLToPath(new URL("./child-addressing-workflows.ts", import.meta.url))
+      })
+      return yield* harness.provide(Effect.gen(function*() {
+        const payload = { id: "detached", discard: true }
+        expect(yield* detached.execute(payload)).toBe("started")
+        const id = yield* detached.executionId(payload)
+        const history = yield* harness.client.getHandle(Protocol.workflowIdFor(detached._tag, id)).fetchHistory
+        const starts = history.events?.filter((event) => event.startChildWorkflowExecutionInitiatedEventAttributes)
+        expect(starts).toHaveLength(1)
+        const token = yield* DurableDeferred.tokenFromPayload(approval, { workflow: child, payload })
+        yield* DurableDeferred.succeed(approval, { token, value: "after close" })
+        expect(yield* child.execute(payload)).toBe("after close")
+        return history
+      }))
+    })))
+    await expect(replay("./child-addressing-workflows.ts", history)).resolves.toBeUndefined()
+  }, 120_000)
   it.each([undefined, "custom"])(
     "supports polling, deferreds and attachment with prefix %s",
     async (workflowIdPrefix) => {
@@ -66,6 +102,7 @@ describe("child workflow addressing", { concurrent: false }, () => {
         })
         yield* harness.provide(Effect.gen(function*() {
           const workflow = workflowIdPrefix === undefined ? parent : prefixedParent
+          const closePolicies = []
           for (const discard of [false, true]) {
             const payload = { id: `child-${discard}`, discard }
             yield* workflow.execute(payload, { discard: true })
@@ -90,7 +127,16 @@ describe("child workflow addressing", { concurrent: false }, () => {
               yield* DurableDeferred.succeed(parentDone, { token, value: "approved" })
             }
             expect(yield* workflow.execute(payload)).toBe("approved")
+            const id = yield* workflow.executionId(payload)
+            const history = yield* harness.client.getHandle(
+              Protocol.workflowIdFor(workflow._tag, id, workflowIdPrefix)
+            ).fetchHistory
+            const starts = history.events?.filter((event) => event.startChildWorkflowExecutionInitiatedEventAttributes)
+            expect(starts).toHaveLength(1)
+            closePolicies.push(starts?.[0]?.startChildWorkflowExecutionInitiatedEventAttributes?.parentClosePolicy)
           }
+          // Discard alone keeps the same linkage as awaiting the child.
+          expect(closePolicies[1]).toBe(closePolicies[0])
         }))
       })))
     },
