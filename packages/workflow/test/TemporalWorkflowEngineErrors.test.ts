@@ -61,6 +61,29 @@ const runExit = (effect: Effect.Effect<unknown, never, WorkflowEngine.WorkflowIn
   Effect.runPromiseExit(effect.pipe(Effect.provideService(WorkflowEngine.WorkflowInstance, instance)))
 
 describe("workflow engine RPC errors", () => {
+  it("passes followRuns false to the fresh start handle", async () => {
+    let followRuns: boolean | undefined
+    const raw = {
+      start: async (_name: string, options: { followRuns?: boolean }) => {
+        followRuns = options.followRuns
+        return { workflowId: "id", result: async () => "done" }
+      }
+    } as unknown as WorkflowClient
+    const engine = await Effect.runPromise(
+      Engine.make({ taskQueue: "q", followRuns: false }).pipe(
+        Effect.provideService(Client.TemporalWorkflowClient, Client.fromUnsafe(raw))
+      )
+    )
+    expect(
+      await Effect.runPromise(
+        workflow.execute({ id: "fresh" }).pipe(
+          Effect.provideService(WorkflowEngine.WorkflowEngine, engine)
+        )
+      )
+    ).toBe("done")
+    expect(followRuns).toBe(false)
+  })
+
   it.each(["UNAVAILABLE", "PERMISSION_DENIED", "query handler missing"])("preserves %s failures", async (message) => {
     const cause = new Error(message)
     for (const status of [undefined, "RUNNING", "FAILED"]) {

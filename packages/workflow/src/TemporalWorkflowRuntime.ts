@@ -127,17 +127,24 @@ export const updateSignal = defineSignal<[UpdateSignal]>(updateSignalName)
  */
 export const updateResultQuery = defineQuery<TemporalUpdateResult, [requestId: string]>(updateResultQueryName)
 
+const completeDeferred = (state: TemporalWorkflowRuntimeState, name: string, exit: unknown): void => {
+  if (state.deferreds.has(name) && patched("effect-temporal/first-deferred-completion-v1")) {
+    return
+  }
+  state.deferreds.set(name, exit)
+  if (!state.interrupted) {
+    state.resumed = true
+    state.status = "running"
+  }
+}
+
 const scheduleRuntimeClock = (state: TemporalWorkflowRuntimeState, clock: ScheduleClockSignal): void => {
   if (state.clocks.has(clock.name)) {
     return
   }
   state.clocks.set(clock.name, clock)
   void CancellationScope.nonCancellable(() => sleep(clock.durationMs)).then(() => {
-    state.deferreds.set(clock.deferredName ?? `DurableClock/${clock.name}`, encodeDeferredExit(Exit.void))
-    if (!state.interrupted) {
-      state.resumed = true
-      state.status = "running"
-    }
+    completeDeferred(state, clock.deferredName ?? `DurableClock/${clock.name}`, encodeDeferredExit(Exit.void))
   })
 }
 
@@ -170,11 +177,7 @@ export const installBaseHandlers = (
     state.status = "running"
   })
   setHandler(completeDeferredSignal, ({ exit, name }) => {
-    state.deferreds.set(name, exit)
-    if (!state.interrupted) {
-      state.resumed = true
-      state.status = "running"
-    }
+    completeDeferred(state, name, exit)
   })
   setHandler(scheduleClockSignal, (clock) => {
     if (patched("effect-temporal/signal-clock-v1")) {
@@ -343,6 +346,24 @@ const makeRuntimeEngine = (
   workflowName: string,
   legacyChildExecutionIds: boolean
 ): WorkflowEngine.WorkflowEngine["Service"] => {
+  // Share the in-flight acknowledgement as well as a completed start. Populate
+  // the cache during legacy replay so the first live pass also sees old starts.
+  const discardedStarts = new Map<string, Promise<void>>()
+  const startDiscarded = (workflow: Workflow.Any, workflowId: string, payload: unknown, detached: boolean) => {
+    const current = patched("effect-temporal/discarded-child-start-v1")
+    const cached = discardedStarts.get(workflowId)
+    if (current && cached !== undefined) return cached
+    const started = startChild(workflow._tag, {
+      workflowId,
+      ...(current && detached ? { parentClosePolicy: "ABANDON" as const } : {}),
+      args: [wireCodecsFor(workflow).encodePayload(payload)]
+    }).then(() => undefined, (cause) => {
+      if (!isWorkflowExecutionAlreadyStartedError(cause)) throw cause
+    })
+    discardedStarts.set(workflowId, started)
+    return started
+  }
+
   // Effect changed the execution-id digest in 4.0.0-rc.118. Runs recorded
   // from here on carry a patch marker; a history without it used either the
   // old digest (0.1.x) or the new one (0.2.0, 0.3.0), which the history alone
@@ -383,19 +404,8 @@ const makeRuntimeEngine = (
       options.discard
         ? childWorkflowId(workflow, options).pipe(
           Effect.flatMap((workflowId) =>
-            Effect.tryPromise({
-              try: () =>
-                startChild(workflow._tag, {
-                  workflowId,
-                  args: [wireCodecsFor(workflow).encodePayload(options.payload)]
-                }),
-              catch: (cause) => cause
-            })
-          ),
-          // A resumed pass re-issues the start; an already-running child is
-          // not an error.
-          Effect.catch((cause) => isWorkflowExecutionAlreadyStartedError(cause) ? Effect.void : Effect.die(cause)),
-          Effect.asVoid
+            Effect.promise(() => startDiscarded(workflow, workflowId, options.payload, options.detached === true))
+          )
         ) as any
         : Effect.suspend(() => {
           const cached = state.childResults.get(options.executionId)
@@ -404,17 +414,15 @@ const makeRuntimeEngine = (
           }
           return childWorkflowId(workflow, options).pipe(
             Effect.flatMap((workflowId) =>
-              Effect.tryPromise({
-                try: () =>
-                  executeChild(workflow._tag, {
-                    workflowId,
-                    args: [wireCodecsFor(workflow).encodePayload(options.payload)]
-                  }),
-                catch: (cause) => cause
-              })
+              Effect.tryPromise(() =>
+                executeChild(workflow._tag, {
+                  workflowId,
+                  args: [wireCodecsFor(workflow).encodePayload(options.payload)]
+                })
+              )
             ),
             Effect.match({
-              onFailure: (cause) =>
+              onFailure: ({ cause }) =>
                 decodeWorkflowFailure(workflow, cause)
                   ?? new Workflow.Complete({ exit: Exit.die(cause) }),
               onSuccess: (value) =>
@@ -463,17 +471,15 @@ const makeRuntimeEngine = (
       // parent is the non-cancellable run scope: compensation activities
       // scheduled after a cancellation must still be able to run.
       const scope = trackCancellationScope(state)
-      const encoded = yield* Effect.tryPromise({
-        try: () =>
-          scope.run(() =>
-            invoke({
-              executionId: instance.executionId,
-              attempt
-            })
-          ),
-        catch: (cause) => new Error(`Temporal activity "${activity.name}" failed`, { cause })
-      }).pipe(
-        Effect.orDie,
+      const encoded = yield* Effect.tryPromise(() =>
+        scope.run(() =>
+          invoke({
+            executionId: instance.executionId,
+            attempt
+          })
+        )
+      ).pipe(
+        Effect.catch(({ cause }) => Effect.die(new Error(`Temporal activity "${activity.name}" failed`, { cause }))),
         Effect.onExit((exit) => Effect.sync(() => releaseCancellationScope(state, scope, exit)))
       )
       const result = decodeWorkflowResult(encoded) as Workflow.Result<unknown, unknown>
@@ -501,11 +507,7 @@ const makeRuntimeEngine = (
           )
         }
         return Effect.sync(() => {
-          state.deferreds.set(deferredName, encodeDeferredExit(exit))
-          if (!state.interrupted) {
-            state.resumed = true
-            state.status = "running"
-          }
+          completeDeferred(state, deferredName, encodeDeferredExit(exit))
         })
       }),
     scheduleClock: (workflow, options) =>
@@ -568,6 +570,12 @@ export const makeWorkflow = <Payload, Success, Error, R>(
       })
       void condition(() => state.interrupted).then(onInterrupted)
 
+      const engine = makeRuntimeEngine(
+        state,
+        activityCaller,
+        options.workflow._tag,
+        options.legacyChildExecutionIds === true
+      )
       while (true) {
         // Each pass of the body replays consumed mailbox messages, update
         // requests, and typed-activity calls from the start of their logs.
@@ -578,12 +586,6 @@ export const makeWorkflow = <Payload, Success, Error, R>(
         const instance = WorkflowEngine.WorkflowInstance.initial(options.workflow, executionId)
         instance.interrupted = state.interrupted
         activeInstance = instance
-        const engine = makeRuntimeEngine(
-          state,
-          activityCaller,
-          options.workflow._tag,
-          options.legacyChildExecutionIds === true
-        )
         const base = options.execute(decodedPayload, executionId).pipe(
           Effect.onExit(() => {
             if (!state.interrupted) {
