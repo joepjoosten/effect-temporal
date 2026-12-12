@@ -44,6 +44,7 @@ export const purchaserWorkflow = Workflow.make("NexusE2EPurchaserWorkflow", {
     sku: Schema.String
   },
   success: Schema.String,
+  error: QuoteRejected,
   idempotencyKey: ({ sku }) => sku
 })
 

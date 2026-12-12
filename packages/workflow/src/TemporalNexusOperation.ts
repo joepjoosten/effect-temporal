@@ -13,13 +13,14 @@
  *
  * @since 1.0.0
  */
-import { CancellationScope, createNexusServiceClient } from "@temporalio/workflow"
+import { createNexusServiceClient } from "@temporalio/workflow"
 import * as Effect from "effect/Effect"
 import type * as Exit from "effect/Exit"
 import * as Schema from "effect/Schema"
 import * as Workflow from "effect/workflow/Workflow"
 import * as NexusRpc from "nexus-rpc"
-import { memoizeOutboundCommand, releaseCancellationScope, TemporalSandboxRun } from "./TemporalWorkflowRuntime.js"
+import { memoizeOutboundCommand, releaseCancellationScope, trackCancellationScope } from "./internal/outboundCommand.js"
+import { TemporalSandboxRun } from "./internal/runtimeState.js"
 import { findEncodedWorkflowExit, type TemporalValueCodecs, valueCodecsFor } from "./TemporalWorkflowWire.js"
 
 /**
@@ -113,27 +114,20 @@ export const call = <
       endpoint: target.endpoint,
       service: operation.service
     })
-    const scope = new CancellationScope(
-      state.runScope === undefined
-        ? undefined
-        : { cancellable: true, parent: state.runScope }
-    )
-    state.inFlight.add(scope)
-    const outcome = yield* Effect.tryPromise({
-      try: () =>
-        memoizeOutboundCommand(
-          state,
-          JSON.stringify(["nexus", target.endpoint, operation.serviceName, operation.operationName]),
-          () =>
-            scope.run(() =>
-              client.executeOperation(
-                operation.operationName as never,
-                operation.payloadCodecs.encode(payload) as never
-              )
+    const scope = trackCancellationScope(state)
+    const outcome = yield* Effect.tryPromise(() =>
+      memoizeOutboundCommand(
+        state,
+        JSON.stringify(["nexus", target.endpoint, operation.serviceName, operation.operationName]),
+        () =>
+          scope.run(() =>
+            client.executeOperation(
+              operation.operationName as never,
+              operation.payloadCodecs.encode(payload) as never
             )
-        ),
-      catch: (cause) => cause
-    }).pipe(
+          )
+      )
+    ).pipe(
       Effect.onExit((exit) => Effect.sync(() => releaseCancellationScope(state, scope, exit))),
       Effect.exit
     )
@@ -142,7 +136,7 @@ export const call = <
       return operation.successCodecs.decode(outcome.value) as Success["Type"]
     }
     const failure = outcome.cause.reasons.find((reason) => reason._tag === "Fail")
-    const thrown = failure !== undefined && "error" in failure ? failure.error : undefined
+    const thrown = failure !== undefined && "error" in failure ? failure.error.cause : undefined
     const encodedExit = findEncodedWorkflowExit(thrown)
     if (encodedExit !== undefined) {
       const result = operation.resultCodecs.decode(encodedExit) as Workflow.Result<

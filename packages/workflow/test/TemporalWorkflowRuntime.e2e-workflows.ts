@@ -285,6 +285,7 @@ export const paymentWorkflow = Workflow.make("RuntimeE2EPaymentWorkflow", {
     orderId: Schema.String
   },
   success: Schema.String,
+  error: ChargeDeclined,
   idempotencyKey: ({ orderId }) => orderId
 })
 
