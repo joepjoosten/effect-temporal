@@ -98,8 +98,8 @@ export const offerMailbox = <Payload extends Schema.Top>(
 
 /**
  * The update response did not arrive within the configured timeout. The
- * request may still be served later; retry with the same `requestId` to poll
- * for it idempotently.
+ * request may still be served later; retry with the same `requestId` and `runId` to
+ * poll the original run idempotently. Before run resolution no signal is sent.
  *
  * @since 1.0.0
  * @category Errors
@@ -107,6 +107,7 @@ export const offerMailbox = <Payload extends Schema.Top>(
 export class UpdateTimeoutError extends Schema.TaggedError<UpdateTimeoutError>()("UpdateTimeoutError", {
   updateName: Schema.String,
   requestId: Schema.String,
+  runId: Schema.optional(Schema.String),
   timeoutMillis: Schema.Number
 }) {}
 
@@ -135,7 +136,10 @@ export interface ExecuteUpdateOptions {
    * Defaults to a random UUID.
    */
   readonly requestId?: string | undefined
+  /** Pin a retry to the original run, even after continue-as-new. Defaults to the current run. */
+  readonly runId?: string | undefined
   readonly pollIntervalMillis?: number | undefined
+  /** End-to-end timeout including run lookup and RPCs. Does not revoke a sent request. */
   readonly timeoutMillis?: number | undefined
 }
 
@@ -166,37 +170,40 @@ export const executeUpdate = <
     const requestId = options?.requestId ?? crypto.randomUUID()
     const pollIntervalMillis = options?.pollIntervalMillis ?? 100
     const timeoutMillis = options?.timeoutMillis ?? 30_000
-    const handle = client.getHandle(
-      workflowIdFor(target.workflow._tag, target.executionId, target.workflowIdPrefix)
-    )
+    const workflowId = workflowIdFor(target.workflow._tag, target.executionId, target.workflowIdPrefix)
+    let runId = options?.runId
 
-    const request = {
-      name: update.name,
-      requestId,
-      payload: update.payloadCodecs.encode(payload)
-    } satisfies UpdateSignal
-    const query = handle.query<TemporalUpdateResult, [string]>(updateResultQueryName, requestId)
-    // Read before sending so a retry can recover a response after the run closes.
-    let result = yield* query
-    if (result.request === undefined && !result.found) {
-      yield* handle.signal(updateSignalName, request)
-      result = yield* query
-    }
+    return yield* Effect.gen(function*() {
+      // Responses live in a single run. A handle without a run ID can silently
+      // switch to the successor between our signal and the next query.
+      runId ??= (yield* client.getHandle(workflowId).describe).runId
+      const handle = client.getHandle(workflowId, runId)
+      const request = {
+        name: update.name,
+        requestId,
+        payload: update.payloadCodecs.encode(payload)
+      } satisfies UpdateSignal
+      const query = handle.query<TemporalUpdateResult, [string]>(updateResultQueryName, requestId)
+      // Read before sending so a retry can recover a response after the run closes.
+      let result = yield* query
+      if (result.request === undefined && !result.found) {
+        yield* handle.signal(updateSignalName, request)
+        result = yield* query
+      }
 
-    const deadline = Date.now() + timeoutMillis
-    while (true) {
-      if (result.request !== undefined && !isDeepStrictEqual(result.request, request)) {
-        return yield* new UpdateConflictError({ requestId, updateName: update.name })
+      while (true) {
+        if (result.request !== undefined && !isDeepStrictEqual(result.request, request)) {
+          return yield* new UpdateConflictError({ requestId, updateName: update.name })
+        }
+        if (result.found) {
+          const exit = update.exitCodecs.decode(result.exit) as Exit.Exit<Success["Type"], Error["Type"]>
+          return yield* exit
+        }
+        yield* Effect.sleep(pollIntervalMillis)
+        result = yield* query
       }
-      if (result.found) {
-        const exit = update.exitCodecs.decode(result.exit) as Exit.Exit<Success["Type"], Error["Type"]>
-        return yield* exit
-      }
-      if (Date.now() >= deadline) {
-        break
-      }
-      yield* Effect.sleep(pollIntervalMillis)
-      result = yield* query
-    }
-    return yield* new UpdateTimeoutError({ requestId, timeoutMillis, updateName: update.name })
+    }).pipe(Effect.timeoutOrElse({
+      duration: timeoutMillis,
+      orElse: () => Effect.fail(new UpdateTimeoutError({ requestId, runId, timeoutMillis, updateName: update.name }))
+    }))
   })
