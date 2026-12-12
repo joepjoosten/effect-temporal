@@ -30,7 +30,7 @@ import * as Schema from "effect/Schema"
 import * as Activity from "effect/workflow/Activity"
 import * as Workflow from "effect/workflow/Workflow"
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine"
-import { releaseCancellationScope } from "./internal/outboundCommand.js"
+import { releaseCancellationScope, trackCancellationScope } from "./internal/outboundCommand.js"
 import { makeRuntimeState, TemporalSandboxRun, type TemporalWorkflowRuntimeState } from "./internal/runtimeState.js"
 import type {
   CompleteDeferredSignal,
@@ -462,12 +462,7 @@ const makeRuntimeEngine = (
       // Temporal cancellation can cancel the scheduled activity itself. The
       // parent is the non-cancellable run scope: compensation activities
       // scheduled after a cancellation must still be able to run.
-      const scope = new CancellationScope(
-        state.runScope === undefined
-          ? undefined
-          : { cancellable: true, parent: state.runScope }
-      )
-      state.inFlight.add(scope)
+      const scope = trackCancellationScope(state)
       const encoded = yield* Effect.tryPromise({
         try: () =>
           scope.run(() =>
