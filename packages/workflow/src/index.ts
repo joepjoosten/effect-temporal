@@ -20,8 +20,8 @@ export * as TemporalConnection from "./TemporalConnection.js"
  * same workflow id with new arguments. `continueAsNew` encodes the new
  * payload with the workflow's schema and triggers Temporal's continuation —
  * the effect never returns. The runtime lets the continuation marker escape
- * the Effect runtime untouched, and clients awaiting the execution follow the
- * run chain to the final result.
+ * the Effect runtime untouched, and the client engine follows the run chain to the final
+ * result by default. Set `followRuns: false` to stop at the run boundary.
  *
  * This module is sandbox-safe.
  *

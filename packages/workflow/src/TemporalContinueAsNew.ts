@@ -6,8 +6,8 @@
  * same workflow id with new arguments. `continueAsNew` encodes the new
  * payload with the workflow's schema and triggers Temporal's continuation —
  * the effect never returns. The runtime lets the continuation marker escape
- * the Effect runtime untouched, and clients awaiting the execution follow the
- * run chain to the final result.
+ * the Effect runtime untouched, and the client engine follows the run chain to the final
+ * result by default. Set `followRuns: false` to stop at the run boundary.
  *
  * This module is sandbox-safe.
  *
@@ -32,7 +32,9 @@ export interface ContinueAsNewOptions {
 /**
  * Closes the current run and continues the workflow as a new run with the
  * given payload. Never returns; per-run state (mailbox logs, update logs,
- * state cells) starts fresh in the new run.
+ * state cells) starts fresh in the new run. Drain or explicitly carry over
+ * pending messages and application state in the payload. Resolve outstanding
+ * updates before continuing so callers can recover their original responses.
  *
  * @since 1.0.0
  * @category Combinators

@@ -13,10 +13,15 @@ The monorepo publishes three packages:
 | `@effect-temporal/client`   | A general Effect wrapper over `@temporalio/client`: connections, workflow/schedule/activity/Nexus clients as services and layers         |
 | `@effect-temporal/testing`  | Test-server environments, a one-call workflow test harness, and a recording stub client for serverless unit tests                        |
 
+See the [workflow compatibility matrix](./packages/workflow/GUIDE.md#compatibility-matrix),
+[replay and durability guide](./packages/workflow/GUIDE.md#replay-and-durability),
+[operations guide](./packages/workflow/GUIDE.md#operations), and
+[migration checklist](./packages/workflow/GUIDE.md#migration-checklist).
+
 ## Features
 
-- **A real `WorkflowEngine`** — `TemporalWorkflowEngine.layer` is a drop-in
-  replacement for Effect's in-memory or cluster engines. Workflow bodies are
+- **A real `WorkflowEngine`** — `TemporalWorkflowEngine.layer` implements
+  the same interface as Effect's in-memory and cluster engines. Workflow bodies are
   ordinary Effect programs; Temporal owns durability.
 - **Deterministic sandbox runtime** — fiber scheduling runs on the microtask
   queue (never on Temporal timers), and the runtime installs sandbox polyfills
@@ -47,8 +52,8 @@ The monorepo publishes three packages:
   failures.
 - **Idempotency by construction** — a workflow's execution id is a digest of
   its idempotency key; engine starts use `REJECT_DUPLICATE`, so re-executing a
-  completed execution id attaches to the recorded result instead of running
-  again.
+  completed execution id attaches to its recorded result while Temporal
+  retains that execution.
 
 ## How it works
 
@@ -314,7 +319,7 @@ access in workflow code — put side effects in activities. Two guardrails help:
 - The reserved `__effect_workflow_*` query/signal names must not be reused by
   application code.
 - `TemporalLint` (exported from `@effect-temporal/workflow/TemporalLint`)
-  enforces the rest in CI — apply its `recommended` preset to your workflow
+  catches common mistakes in CI — apply its `recommended` preset to your workflow
   bundle files:
 
 ```ts
@@ -338,8 +343,8 @@ export default [
   isolate. Keep client/worker-side modules and Node-only APIs out of that
   bundle — the `no-mixed-halves` lint rule checks this.
 - **Workflow IDs and idempotency:** the same idempotency key resolves to the
-  same Temporal workflow ID, and completed execution ids return their recorded
-  result (`REJECT_DUPLICATE`). Choose idempotency keys accordingly.
+  same Temporal workflow ID, and retained completed executions return
+  their recorded result (`REJECT_DUPLICATE`). Choose idempotency keys accordingly.
 - **Protocol compatibility:** the reserved query/signal payloads are a
   versioned wire format. Upgrade workers and clients together; in-flight runs
   started on an older protocol version are not guaranteed compatible.

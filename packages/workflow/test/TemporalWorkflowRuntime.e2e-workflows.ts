@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import * as Activity from "effect/workflow/Activity"
 import * as DurableDeferred from "effect/workflow/DurableDeferred"
@@ -66,10 +67,12 @@ export const failingWorkflow = Workflow.make("RuntimeE2EFailingWorkflow", {
   idempotencyKey: ({ reason }) => reason
 })
 
+export const failingHandler = (payload: { readonly reason: string }) =>
+  Effect.fail(new OrderRejected({ reason: payload.reason, code: 42 }))
+
 export const RuntimeE2EFailingWorkflow = TemporalWorkflowRuntime.makeWorkflow({
   workflow: failingWorkflow,
-  execute: (payload: { readonly reason: string }) =>
-    Effect.fail(new OrderRejected({ reason: payload.reason, code: 42 }))
+  execute: failingHandler
 })
 
 export const managerApproval = DurableDeferred.make("manager-approval", {
@@ -84,13 +87,15 @@ export const approvalWorkflow = Workflow.make("RuntimeE2EApprovalWorkflow", {
   idempotencyKey: ({ orderId }) => orderId
 })
 
+export const approvalHandler = (payload: { readonly orderId: string }) =>
+  Effect.gen(function*() {
+    const approval = yield* DurableDeferred.await(managerApproval)
+    return `${payload.orderId}:approved-by:${approval.approverId}`
+  })
+
 export const RuntimeE2EApprovalWorkflow = TemporalWorkflowRuntime.makeWorkflow({
   workflow: approvalWorkflow,
-  execute: (payload: { readonly orderId: string }) =>
-    Effect.gen(function*() {
-      const approval = yield* DurableDeferred.await(managerApproval)
-      return `${payload.orderId}:approved-by:${approval.approverId}`
-    })
+  execute: approvalHandler
 })
 
 // Observed from the test process: reserve/release run as worker-side
@@ -301,8 +306,59 @@ export const RuntimeE2EPaymentWorkflow = TemporalWorkflowRuntime.makeWorkflow({
     })
 })
 
+const echo = TemporalTypedActivity.make("echo", { payload: Schema.String, success: Schema.String })
+export const echoInputs: Array<string> = []
+const echoImplementation = TemporalTypedActivity.handle(echo, (input) =>
+  Effect.sync(() => {
+    echoInputs.push(input)
+    return input
+  }))
+
+export const positionalWorkflow = Workflow.make("RuntimeE2EPositionalWorkflow", {
+  payload: { orderId: Schema.String },
+  success: Schema.String,
+  idempotencyKey: ({ orderId }) => orderId
+})
+
+export const RuntimeE2EPositionalWorkflow = TemporalWorkflowRuntime.makeWorkflow({
+  workflow: positionalWorkflow,
+  execute: () =>
+    Effect.gen(function*() {
+      const message = yield* TemporalDurableMailbox.poll(orderCommands)
+      const input = Option.isSome(message) ? message.value.command : "original"
+      const first = yield* TemporalTypedActivity.call(echo, input)
+      yield* DurableDeferred.await(managerApproval)
+      const second = yield* TemporalTypedActivity.call(echo, input)
+      return `${first}/${second}`
+    })
+})
+
+export const rolloverWorkflow = Workflow.make("RuntimeE2ERolloverWorkflow", {
+  payload: { orderId: Schema.String, previousCount: Schema.Number },
+  success: Schema.String,
+  idempotencyKey: ({ orderId }) => orderId
+})
+
+export const RuntimeE2ERolloverWorkflow = TemporalWorkflowRuntime.makeWorkflow({
+  workflow: rolloverWorkflow,
+  execute: (payload: { readonly orderId: string; readonly previousCount: number }) =>
+    Effect.gen(function*() {
+      if (payload.previousCount < 0) {
+        yield* DurableDeferred.await(managerApproval)
+        // Observe delivery without consuming the pending command.
+        const state = yield* TemporalWorkflowRuntime.TemporalSandboxRun
+        return yield* TemporalContinueAsNew.continueAsNew(rolloverWorkflow, {
+          orderId: payload.orderId,
+          previousCount: state.mailboxLogs.get(orderCommands.name)?.length ?? 0
+        })
+      }
+      const next = yield* TemporalDurableMailbox.poll(orderCommands)
+      return `${payload.previousCount}/${Option.isNone(next) ? "empty" : "pending"}`
+    })
+})
+
 export const activities = {
-  ...TemporalTypedActivity.implement([chargeImplementation]),
+  ...TemporalTypedActivity.implement([chargeImplementation, echoImplementation]),
   ...TemporalWorkflowRuntime.makeActivities(runtimeWorkflow, [appendActivity]),
   ...TemporalWorkflowRuntime.makeActivities(compensationWorkflow, [reserveActivity, releaseActivity])
 }

@@ -19,6 +19,7 @@ import {
   compensationWorkflow,
   countdownWorkflow,
   counterWorkflow,
+  echoInputs,
   failingWorkflow,
   managerApproval,
   NegativeAmount,
@@ -26,6 +27,8 @@ import {
   OrderRejected,
   orderStatus,
   paymentWorkflow,
+  positionalWorkflow,
+  rolloverWorkflow,
   runtimeWorkflow,
   statusWorkflow
 } from "./TemporalWorkflowRuntime.e2e-workflows.js"
@@ -281,6 +284,49 @@ describe("TemporalWorkflowRuntime e2e", () => {
     expect((rejected as NegativeAmount).amount).toBe(-2)
     expect(second).toEqual({ total: 8 })
     expect(result).toBe("counter-1=8")
+  }, 120_000)
+
+  it("leaves an unconsumed mailbox message in the previous run on continue-as-new", async () => {
+    const result = await runWithWorker(() =>
+      Effect.gen(function*() {
+        const payload = { orderId: "rollover", previousCount: -1 }
+        const executionId = yield* rolloverWorkflow.execute(payload, { discard: true })
+        const target = { workflow: rolloverWorkflow, executionId }
+        yield* TemporalWorkflowInteractions.offerMailbox(orderCommands, target, { command: "pending", sequence: 1 })
+        const token = yield* DurableDeferred.tokenFromPayload(managerApproval, { workflow: rolloverWorkflow, payload })
+        yield* DurableDeferred.succeed(managerApproval, { token, value: { approverId: "alice" } })
+        return yield* rolloverWorkflow.execute(payload)
+      }).pipe(
+        Effect.provideServiceEffect(TemporalClient.TemporalWorkflowClient, TemporalTesting.makeClient()),
+        Effect.orDie
+      )
+    )
+    expect(result).toBe("1/empty")
+  }, 120_000)
+
+  it("reuses a completed typed activity by position even when its input changes on resume", async () => {
+    echoInputs.length = 0
+    const result = await runWithWorker(() =>
+      Effect.gen(function*() {
+        const payload = { orderId: "positional" }
+        const executionId = yield* positionalWorkflow.execute(payload, { discard: true })
+        yield* pollUntil(positionalWorkflow.poll(executionId), (status) =>
+          Option.isSome(status) && status.value._tag === "Suspended")
+        const target = { workflow: positionalWorkflow, executionId }
+        yield* TemporalWorkflowInteractions.offerMailbox(orderCommands, target, { command: "changed", sequence: 1 })
+        const token = yield* DurableDeferred.tokenFromPayload(managerApproval, {
+          workflow: positionalWorkflow,
+          payload
+        })
+        yield* DurableDeferred.succeed(managerApproval, { token, value: { approverId: "alice" } })
+        return yield* positionalWorkflow.execute(payload)
+      }).pipe(
+        Effect.provideServiceEffect(TemporalClient.TemporalWorkflowClient, TemporalTesting.makeClient()),
+        Effect.orDie
+      )
+    )
+    expect(result).toBe("original/changed")
+    expect(echoInputs).toEqual(["original", "changed"])
   }, 120_000)
 
   it("continues as new across runs and follows the chain to the final result", async () => {

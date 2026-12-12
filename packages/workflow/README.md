@@ -11,6 +11,9 @@ covering a saga, a long-lived entity, and a Nexus service; the e2e suite in
 [`test/`](./test) exercises every feature against a real Temporal test server
 and doubles as a second usage reference.
 
+The [workflow guide](https://github.com/joepjoosten/effect-temporal/blob/main/packages/workflow/GUIDE.md) compares engines and covers replay,
+update recovery, continue-as-new, troubleshooting, and migration.
+
 ## Modules
 
 | Module                                  | Side          | What it does                                                                                                      |

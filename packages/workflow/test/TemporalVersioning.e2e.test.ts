@@ -1,6 +1,7 @@
 import * as TemporalTesting from "@effect-temporal/testing"
 import { describe, expect, it } from "@effect/vitest"
 import { Worker } from "@temporalio/worker"
+import { DeterminismViolationError } from "@temporalio/workflow"
 import * as Effect from "effect/Effect"
 import { fileURLToPath } from "node:url"
 import { versionedWorkflow } from "./versioning-gen1-workflows.js"
@@ -57,6 +58,6 @@ describe("TemporalVersioning e2e", () => {
     // marker is rejected as non-deterministic.
     await expect(
       Worker.runReplayHistory({ workflowsPath: gen3BrokenPath }, gen1.history)
-    ).rejects.toThrow()
+    ).rejects.toBeInstanceOf(DeterminismViolationError)
   }, 240_000)
 })
