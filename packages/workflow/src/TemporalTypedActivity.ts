@@ -156,8 +156,9 @@ const invokeOnce = (
  * Calls the typed activity from a workflow body: the payload is encoded and a
  * real Temporal activity is scheduled; the typed exit is decoded back so the
  * schema'd failure lands in the Effect error channel. Completed exits are
- * memoized per call position, so a resumed pass of the body replays results
- * instead of re-scheduling.
+ * memoized by activity name and zero-based call position for that name
+ * within a run. A resumed pass reuses the recorded exit even if the payload
+ * changed. Keep call order stable and use a new position for new work.
  *
  * @since 1.0.0
  * @category Combinators

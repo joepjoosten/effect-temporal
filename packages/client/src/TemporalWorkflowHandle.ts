@@ -28,6 +28,10 @@ export interface TemporalWorkflowUpdateHandle<Ret> {
   readonly workflowId: string
   readonly workflowRunId?: string | undefined
   readonly result: Effect.Effect<Ret, TemporalClientError>
+  /**
+   * Decode the result with the supplied schema. SDK failures yield
+   * `TemporalClientError` and invalid outputs yield `TemporalValidationError`.
+   */
   readonly resultAs: <Result extends Schema.Top>(
     schema: Result
   ) => Effect.Effect<Result["Type"], TemporalClientError | TemporalValidationError, Result["DecodingServices"]>
@@ -61,6 +65,10 @@ export interface TemporalWorkflowHandle<T extends Workflow = Workflow> {
   readonly runId?: string | undefined
   readonly firstExecutionRunId?: string | undefined
   readonly result: Effect.Effect<WorkflowResultType<T>, TemporalClientError>
+  /**
+   * Decode the result with the supplied schema. SDK failures yield
+   * `TemporalClientError` and invalid outputs yield `TemporalValidationError`.
+   */
   readonly resultAs: <Result extends Schema.Top>(
     schema: Result
   ) => Effect.Effect<Result["Type"], TemporalClientError | TemporalValidationError, Result["DecodingServices"]>

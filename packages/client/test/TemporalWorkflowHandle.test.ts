@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import type { Workflow, WorkflowHandle, WorkflowUpdateHandle } from "@temporalio/client"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
+import { TemporalClientError, TemporalValidationError } from "../src/TemporalError.js"
 import * as TemporalWorkflowHandle from "../src/TemporalWorkflowHandle.js"
 
 const makeUpdateHandle = (): WorkflowUpdateHandle<string> =>
@@ -11,6 +12,8 @@ const makeUpdateHandle = (): WorkflowUpdateHandle<string> =>
     workflowRunId: "run-1",
     result: async () => "updated"
   }) as WorkflowUpdateHandle<string>
+
+const queryFailure = new Error("query failed")
 
 const makeHandle = (): WorkflowHandle<Workflow> =>
   ({
@@ -22,7 +25,7 @@ const makeHandle = (): WorkflowHandle<Workflow> =>
     cancel: async () => ({}),
     terminate: async () => ({}),
     query: async (_definition: string) => {
-      throw new Error("query failed")
+      throw queryFailure
     },
     signal: async () => undefined,
     executeUpdate: async () => "updated",
@@ -58,24 +61,21 @@ describe("TemporalWorkflowHandle", () => {
   it.effect("maps invalid handle results into TemporalValidationError", () =>
     Effect.gen(function*() {
       const handle = TemporalWorkflowHandle.fromUnsafe(makeHandleWithResult(123))
-      const exit = yield* Effect.exit(handle.resultAs(Schema.String))
+      const error = yield* Effect.flip(handle.resultAs(Schema.String))
 
-      expect(exit._tag).toBe("Failure")
-      if (exit._tag === "Failure") {
-        expect(String(exit.cause)).toContain("TemporalValidationError")
-        expect(String(exit.cause)).toContain("WorkflowHandle.result")
-      }
+      expect(error).toBeInstanceOf(TemporalValidationError)
+      expect(error.operation).toBe("WorkflowHandle.result")
+      expect(error).toMatchObject({ direction: "output" })
+      expect(error.cause).toBeInstanceOf(Schema.SchemaError)
     }))
 
   it.effect("maps rejected handle promises into TemporalClientError", () =>
     Effect.gen(function*() {
       const handle = TemporalWorkflowHandle.fromUnsafe(makeHandle())
-      const exit = yield* Effect.exit(handle.query("failing-query"))
+      const error = yield* Effect.flip(handle.query("failing-query"))
 
-      expect(exit._tag).toBe("Failure")
-      if (exit._tag === "Failure") {
-        expect(String(exit.cause)).toContain("TemporalClientError")
-        expect(String(exit.cause)).toContain("WorkflowHandle.query")
-      }
+      expect(error).toBeInstanceOf(TemporalClientError)
+      expect(error.operation).toBe("WorkflowHandle.query")
+      expect(error.cause).toBe(queryFailure)
     }))
 })
