@@ -1,5 +1,12 @@
 # @effect-temporal/testing
 
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [[`d0291eb`](https://github.com/joepjoosten/effect-temporal/commit/d0291ebc5c1939810801eb711416fa8d80f8ffce), [`a8a3c4a`](https://github.com/joepjoosten/effect-temporal/commit/a8a3c4a8dab3f5418c3d18148e4b9277402f4519), [`18bddf6`](https://github.com/joepjoosten/effect-temporal/commit/18bddf69c1ea9d99556f019892d8a4b201c951c0)]:
+  - @effect-temporal/workflow@0.6.0
+
 ## 0.4.0
 
 ### Minor Changes

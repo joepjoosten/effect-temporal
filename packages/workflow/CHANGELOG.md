@@ -1,5 +1,17 @@
 # @effect-temporal/workflow
 
+## 0.6.0
+
+### Minor Changes
+
+- [#91](https://github.com/joepjoosten/effect-temporal/pull/91) [`a8a3c4a`](https://github.com/joepjoosten/effect-temporal/commit/a8a3c4a8dab3f5418c3d18148e4b9277402f4519) Thanks [@joepjoosten](https://github.com/joepjoosten)! - Keep update requests and response polling on the same Temporal run through continue-as-new. Apply the timeout to the whole operation and expose the resolved run ID on timeouts for idempotent retries.
+
+### Patch Changes
+
+- [#93](https://github.com/joepjoosten/effect-temporal/pull/93) [`d0291eb`](https://github.com/joepjoosten/effect-temporal/commit/d0291ebc5c1939810801eb711416fa8d80f8ffce) Thanks [@joepjoosten](https://github.com/joepjoosten)! - Share discarded child starts across concurrent calls and resumed workflow passes. Detached children now survive parent closure. Duplicate deferred completions preserve the first result without waking the workflow again, and fresh workflow starts honor `followRuns: false`.
+
+- [#95](https://github.com/joepjoosten/effect-temporal/pull/95) [`18bddf6`](https://github.com/joepjoosten/effect-temporal/commit/18bddf69c1ea9d99556f019892d8a4b201c951c0) Thanks [@joepjoosten](https://github.com/joepjoosten)! - Check workflow handlers against the declared payload, success, and error schemas. Require a provider when worker activity implementations depend on services.
+
 ## 0.5.0
 
 ### Minor Changes
