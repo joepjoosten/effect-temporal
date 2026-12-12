@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import * as Workflow from "effect/workflow/Workflow"
+import { continueAsNew } from "../src/TemporalContinueAsNew.js"
 import * as TemporalDurableUpdate from "../src/TemporalDurableUpdate.js"
 import * as TemporalWorkflowRuntime from "../src/TemporalWorkflowRuntime.js"
 
@@ -31,5 +32,22 @@ export const IdempotentCounter = TemporalWorkflowRuntime.makeWorkflow({
         yield* request.succeed(999)
       }
       return total
+    })
+})
+
+export const rotating = Workflow.make("RotatingCounter", {
+  payload: { id: Schema.String, total: Schema.Number },
+  success: Schema.Number,
+  idempotencyKey: ({ id }) => id
+})
+
+export const RotatingCounter = TemporalWorkflowRuntime.makeWorkflow({
+  workflow: rotating,
+  execute: ({ id, total }: typeof rotating.payloadSchema.Type) =>
+    Effect.gen(function*() {
+      if (total !== 0) return total
+      const request = yield* TemporalDurableUpdate.take(increment)
+      yield* request.succeed(request.payload)
+      return yield* continueAsNew(rotating, { id, total: request.payload })
     })
 })

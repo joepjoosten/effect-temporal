@@ -1,11 +1,13 @@
 import { makeWorkflowTestHarness } from "@effect-temporal/testing/TemporalWorkflowHarness"
 import { describe, expect, it } from "@effect/vitest"
+import type { WorkflowClient } from "@temporalio/client"
 import * as Effect from "effect/Effect"
 import { fileURLToPath } from "node:url"
+import * as Client from "../src/TemporalClient.js"
 import type * as TemporalDurableUpdate from "../src/TemporalDurableUpdate.js"
 import * as Interactions from "../src/TemporalWorkflowInteractions.js"
 import { updateSignalName, workflowIdFor } from "../src/TemporalWorkflowProtocol.js"
-import { counter, increment } from "./update-idempotency-workflows.js"
+import { counter, increment, rotating } from "./update-idempotency-workflows.js"
 
 describe("durable update idempotency", () => {
   it("deduplicates pending and completed retries, rejects conflicts, and recovers after closure", async () => {
@@ -44,4 +46,41 @@ describe("durable update idempotency", () => {
       }))
     })))
   }, 120_000)
+
+  it("can recover a response from the original run after immediate continue-as-new", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const harness = yield* makeWorkflowTestHarness({
+        mode: "local",
+        workflowsPath: fileURLToPath(new URL("./update-idempotency-workflows.ts", import.meta.url))
+      })
+      yield* harness.provide(Effect.gen(function*() {
+        const payload = { id: "rotate", total: 0 }
+        const executionId = yield* rotating.execute(payload, { discard: true })
+        const target = { workflow: rotating, executionId }
+        const handle = harness.client.getHandle(workflowIdFor(rotating._tag, executionId))
+        const { runId } = yield* handle.describe
+        const options = { requestId: "rotate-once", timeoutMillis: 5000 }
+        expect(yield* Interactions.executeUpdate(increment, target, 7, options)).toBe(7)
+        expect(yield* rotating.execute(payload)).toBe(7)
+        expect((yield* handle.describe).runId).not.toBe(runId)
+        expect(yield* Interactions.executeUpdate(increment, target, 7, { ...options, runId })).toBe(7)
+      }))
+    })))
+  }, 120_000)
+
+  it("bounds a stalled initial query and returns the run ID for retries", async () => {
+    const raw = {
+      getHandle: () => ({
+        describe: async () => ({ runId: "original" }),
+        query: () => new Promise(() => {})
+      })
+    } as unknown as WorkflowClient
+    const failure = await Effect.runPromise(
+      Interactions.executeUpdate(increment, { workflow: counter, executionId: "id" }, 1, {
+        requestId: "stalled",
+        timeoutMillis: 20
+      }).pipe(Effect.provideService(Client.TemporalWorkflowClient, Client.fromUnsafe(raw)), Effect.flip)
+    )
+    expect(failure).toMatchObject({ _tag: "UpdateTimeoutError", runId: "original", requestId: "stalled" })
+  })
 })
