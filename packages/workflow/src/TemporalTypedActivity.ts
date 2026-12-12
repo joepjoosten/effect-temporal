@@ -21,16 +21,13 @@
  * @since 1.0.0
  */
 import type { ActivityOptions } from "@temporalio/common"
-import { CancellationScope, proxyActivities, proxyLocalActivities } from "@temporalio/workflow"
+import { proxyActivities, proxyLocalActivities } from "@temporalio/workflow"
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Schema from "effect/Schema"
-import {
-  releaseCancellationScope,
-  TemporalSandboxRun,
-  type TemporalWorkflowRuntimeState
-} from "./TemporalWorkflowRuntime.js"
+import { releaseCancellationScope, trackCancellationScope } from "./internal/outboundCommand.js"
+import { TemporalSandboxRun, type TemporalWorkflowRuntimeState } from "./internal/runtimeState.js"
 import { type TemporalValueCodecs, valueCodecsFor } from "./TemporalWorkflowWire.js"
 
 /**
@@ -137,17 +134,9 @@ const invokeOnce = (
   encodedPayload: unknown
 ): Effect.Effect<unknown> =>
   Effect.suspend(() => {
-    const scope = new CancellationScope(
-      state.runScope === undefined
-        ? undefined
-        : { cancellable: true, parent: state.runScope }
-    )
-    state.inFlight.add(scope)
-    return Effect.tryPromise({
-      try: () => scope.run(() => proxyFor(activity)[activity.name](encodedPayload)),
-      catch: (cause) => new Error(`Typed activity "${activity.name}" failed`, { cause })
-    }).pipe(
-      Effect.orDie,
+    const scope = trackCancellationScope(state)
+    return Effect.tryPromise(() => scope.run(() => proxyFor(activity)[activity.name](encodedPayload))).pipe(
+      Effect.catch(({ cause }) => Effect.die(new Error(`Typed activity "${activity.name}" failed`, { cause }))),
       Effect.onExit((exit) => Effect.sync(() => releaseCancellationScope(state, scope, exit)))
     )
   })
@@ -190,9 +179,9 @@ export const call = <
  * @since 1.0.0
  * @category Models
  */
-export interface BoundTypedActivity {
+export interface BoundTypedActivity<R = never> {
   readonly activity: TemporalTypedActivity<any, any, any>
-  readonly handler: (payload: any) => Effect.Effect<any, any, any>
+  readonly handler: (payload: any) => Effect.Effect<any, any, R>
 }
 
 /**
@@ -209,30 +198,32 @@ export const handle = <
 >(
   activity: TemporalTypedActivity<Payload, Success, Error>,
   handler: (payload: Payload["Type"]) => Effect.Effect<Success["Type"], Error["Type"], R>
-): BoundTypedActivity => ({ activity, handler })
+): BoundTypedActivity<R> => ({ activity, handler })
 
 /**
  * Builds the worker `activities` record for a set of bound typed activities.
  * Typed failures are encoded into the activity result (Temporal does not
  * retry them); defects and interruptions fail the Temporal activity, so its
- * retry policy applies.
+ * retry policy applies. Supply `provide` for all services required by the
+ * handlers in this collection.
  *
  * @since 1.0.0
  * @category Constructors
  */
-export const implement = (
-  bound: ReadonlyArray<BoundTypedActivity>,
-  options?: {
-    readonly provide?: (<A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, never>) | undefined
-  } | undefined
-): Record<string, (payload: unknown) => Promise<unknown>> =>
-  Object.fromEntries(
+export const implement = <R extends ReadonlyArray<unknown>>(
+  bound: { readonly [K in keyof R]: BoundTypedActivity<R[K]> },
+  ...options: [R[number]] extends [never] ? [options?: { readonly provide?: ActivityProvider<R[number]> | undefined }] :
+    [options: { readonly provide: ActivityProvider<R[number]> }]
+): Record<string, (payload: unknown) => Promise<unknown>> => {
+  const provide = options[0]?.provide
+  return Object.fromEntries(
     bound.map(({ activity, handler }) => [
       activity.name,
       async (payload: unknown) => {
         const base = Effect.suspend(() => handler(activity.payloadCodecs.decode(payload)))
-        const program = options?.provide === undefined ? base : options.provide(base)
-        const exit = await Effect.runPromise(Effect.exit(program as Effect.Effect<unknown, unknown>))
+        // Only handlers with no service requirements may omit the provider.
+        const program = provide === undefined ? base as Effect.Effect<unknown, unknown> : provide(base)
+        const exit = await Effect.runPromise(Effect.exit(program))
         if (Exit.isFailure(exit) && !Cause.hasFails(exit.cause)) {
           throw Cause.squash(exit.cause)
         }
@@ -240,3 +231,6 @@ export const implement = (
       }
     ])
   )
+}
+
+type ActivityProvider<R> = <A, E>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E>
